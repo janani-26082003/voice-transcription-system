@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title> Voice System - Whisper model</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="bg-image"></div>
+
+<div class="main-wrapper">
+    <h2 class="blink-text">VOICE TRANSCRIPTION SYSTEM</h2>
+    
+    <div id="waveContainer" class="audio-waves">
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+        <div class="wave-bar"></div>
+    </div>
+
+    <button id="recordBtn">Start Recording</button>
+    <button id="pauseBtn" disabled>Pause</button>
+    
+    <div class="transcript-area">
+        <span id="textOutput">Ready...</span>
+        <span id="warningOutput">None</span>
+        <br>
+        <button id="downloadBtn" onclick="downloadAsDoc()">📥 Download Document</button>
+    </div>
+</div>
+
+<div class="bottom-right-panel">
+    <div id="locationOutput"><b>Location</b> Detecting...</div>
+    <div id="dateTimeOutput"><b>Timestamp</b> --:--:--</div>
+    <div id="metaOutput" style="font-size: 9px; margin-top: 5px; opacity: 0.4;">GPS: 0.00, 0.00</div>
+</div>
+
+<script>
+    let mediaRecorder; 
+    let recordingStartTime;
+    let timerInterval;
+    const MAX_DURATION = 120000; 
+    let audioChunks = [];
+    
+    const recordBtn = document.getElementById("recordBtn");
+    const pauseBtn = document.getElementById("pauseBtn");
+    const textOutput = document.getElementById("textOutput");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const waveContainer = document.getElementById("waveContainer");
+
+    const BACKEND_URL = "https://electronegative-bea-nuptially.ngrok-free.dev/process_audio";
+
+    recordBtn.onclick = async () => {
+        if (recordBtn.innerText === "Start Recording") {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                audioChunks = []; 
+
+                mediaRecorder.ondataavailable = e => {
+                    if (e.data.size > 0) audioChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = handleStop;
+                mediaRecorder.start(); 
+                
+                // Show Animation
+                waveContainer.style.display = "flex";
+
+                recordingStartTime = Date.now();
+                timerInterval = setInterval(() => {
+                    let timeElapsed = Date.now() - recordingStartTime;
+                    if (timeElapsed >= MAX_DURATION) {
+                        stopRecordingProcess();
+                        alert("Recording limit (2 mins) reached.");
+                    }
+                }, 1000); 
+
+                recordBtn.innerText = "Stop Recording"; 
+                recordBtn.classList.add("recording");
+                pauseBtn.disabled = false;
+                textOutput.innerText = "Listening...";
+                downloadBtn.style.display = "none";
+
+            } catch (err) {
+                alert("Microphone access denied.");
+            }
+        } else {
+            stopRecordingProcess();
+        }
+    };
+
+    pauseBtn.onclick = () => {
+        if (mediaRecorder.state === "recording") {
+            mediaRecorder.pause();
+            waveContainer.style.opacity = "0"; // Dim waves on pause
+            pauseBtn.innerText = "Resume";
+            clearInterval(timerInterval);
+        } else if (mediaRecorder.state === "paused") {
+            mediaRecorder.resume();
+            waveContainer.style.opacity = "1"; // Restore waves on resume
+            pauseBtn.innerText = "Pause";
+            recordingStartTime = Date.now() - (Date.now() - recordingStartTime); 
+            timerInterval = setInterval(() => {
+                if (Date.now() - recordingStartTime >= MAX_DURATION) stopRecordingProcess();
+            }, 1000);
+        }
+    };
+
+    function stopRecordingProcess() {
+        if (mediaRecorder && mediaRecorder.state !== "inactive") {
+            mediaRecorder.stop();
+        }
+        // Hide Animation
+        waveContainer.style.display = "none";
+
+        clearInterval(timerInterval); 
+        recordBtn.innerText = "Start Recording";
+        recordBtn.classList.remove("recording");
+        pauseBtn.innerText = "Pause";
+        pauseBtn.disabled = true;
+    }
+
+    function handleStop() {
+        if (audioChunks.length === 0) return;
+        const audioBlob = new Blob(audioChunks, { type: "audio/wav" });
+        textOutput.innerText = "Processing...";
+
+        if ("geolocation" in navigator) {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => sendData(audioBlob, pos.coords.latitude, pos.coords.longitude),
+                (err) => sendData(audioBlob, 0, 0),
+                { 
+                    enableHighAccuracy: true, 
+                    timeout: 15000, 
+                    maximumAge: 0 
+                }
+            );
+        } else {
+            sendData(audioBlob, 0, 0);
+        }
+    }
+
+    async function sendData(blob, lat, lon) {
+        const formData = new FormData();
+        formData.append("file", blob, "recording.wav");
+        formData.append("lat", lat);
+        formData.append("lon", lon);
+
+        try {
+            const response = await fetch(BACKEND_URL, { method: "POST", body: formData }); 
+            const data = await response.json();
+            
+            textOutput.innerText = data.transcription || "---";
+            document.getElementById("locationOutput").innerHTML = `<b>Location</b> ${data.location || 'Unknown'}`;
+            document.getElementById("warningOutput").innerText = data.warning || "None"; 
+            document.getElementById("dateTimeOutput").innerHTML = `<b>Timestamp</b> ${data.datetime || '---'}`;
+            document.getElementById("metaOutput").innerText = `GPS: ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+            
+            if(data.transcription && data.transcription !== "---") {
+                downloadBtn.style.display = "inline-block";
+            }
+            
+        } catch (err) {
+            textOutput.innerText = "❌ Connection Error";
+        }
+    }
+
+    function downloadAsDoc() {
+        const text = textOutput.innerText;
+        const time = document.getElementById("dateTimeOutput").innerText;
+        const loc = document.getElementById("locationOutput").innerText;
+        const fullContent = `VOICE TRANSCRIPTION REPORT\n\n${time}\n${loc}\n\nCONTENT:\n${text}`;
+        
+        const blob = new Blob(['\ufeff', fullContent], {
+            type: 'application/msword'
+        });
+        
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'Transcription_Report.doc';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+</script>
+</body>
+</html>
